@@ -1,7 +1,7 @@
 ---
 title: "Divvy Bike Share: January 2024"
 author: "Daniel Habiger"
-output: html_document
+output: github_document
 ---
 
 ## Introduction
