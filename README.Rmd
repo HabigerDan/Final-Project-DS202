@@ -1,0 +1,332 @@
+---
+title: "Divvy Bike Share: January 2024"
+author: "Daniel Habiger"
+output: github_document
+---
+
+## Introduction
+
+The goal of this project is to explore Divvy bike share rides in Chicago for **January 2024**.  
+We want to better understand when people ride, who is riding, and how ride patterns differ.
+
+In this report, we will look at questions like:
+
+1. When are Divvy rides most common during the day and week?
+2. How do **members** and **casual riders** differ in trip duration and distance?
+3. What bike types are most popular, and does that differ by rider type?
+4. What are the most popular start stations?
+
+We will load, clean, and explore the data, and then summarize our main findings.
+
+## Setup
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(lubridate)
+```
+
+## Data
+
+### Data source
+
+The data come from the public Divvy system data.  
+We use a single file for January 2024:
+
+- `202401-divvy-tripdata.csv`
+
+Each row is one ride.
+
+### Load and inspect the raw data
+
+```{r load-data}
+divvy <- read_csv("202401-divvy-tripdata.csv")
+
+# If dates are stored as character, convert to datetime
+if (is.character(divvy$started_at)) {
+  divvy <- divvy %>%
+    mutate(
+      started_at = ymd_hms(started_at),
+      ended_at   = ymd_hms(ended_at)
+    )
+}
+
+glimpse(divvy)
+head(divvy)
+colSums(is.na(divvy))
+summary(divvy)
+unique(divvy$rideable_type)
+unique(divvy$member_casual)
+```
+
+## Data cleaning
+
+We do the following cleaning steps:
+
+- Remove rides with missing station names or coordinates  
+- Compute trip length in minutes  
+- Drop rides that are too short (< 1 minute) or too long (> 24 hours)  
+- Create date / time fields (date, hour, day of week, weekend vs weekday)  
+- Create a simple "time of day" label  
+- Approximate straight-line trip distance in miles (using latitude/longitude)
+
+```{r clean-data}
+divvy_clean <- divvy %>%
+  # Keep only rows with station names and coordinates
+  filter(
+    !is.na(start_station_name),
+    !is.na(end_station_name),
+    !is.na(start_lat),
+    !is.na(start_lng),
+    !is.na(end_lat),
+    !is.na(end_lng)
+  ) %>%
+  
+  # Trip duration in minutes
+  mutate(
+    trip_duration_min = as.numeric(difftime(ended_at, started_at, units = "mins"))
+  ) %>%
+  
+  # Drop negative or very short/long trips
+  filter(trip_duration_min >= 1, trip_duration_min <= 1440) %>%
+  
+  # Date/time parts
+  mutate(
+    date        = as.Date(started_at),
+    hour        = hour(started_at),
+    day_of_week = wday(started_at, label = TRUE, abbr = FALSE),
+    day_num     = wday(started_at),
+    is_weekend  = ifelse(day_num %in% c(1, 7), "Weekend", "Weekday")
+  ) %>%
+  
+  # Time of day label
+  mutate(
+    time_of_day = case_when(
+      hour >= 6  & hour < 12 ~ "Morning (6am-12pm)",
+      hour >= 12 & hour < 18 ~ "Afternoon (12pm-6pm)",
+      hour >= 18 & hour < 22 ~ "Evening (6pm-10pm)",
+      TRUE                  ~ "Night (10pm-6am)"
+    )
+  ) %>%
+  
+  # Approximate distance in miles (Haversine)
+  mutate(
+    start_lat_rad = start_lat * pi / 180,
+    end_lat_rad   = end_lat   * pi / 180,
+    dlon_rad      = (end_lng - start_lng) * pi / 180,
+    
+    cos_val = cos(start_lat_rad) * cos(end_lat_rad) * cos(dlon_rad) +
+              sin(start_lat_rad) * sin(end_lat_rad),
+    
+    # clamp to avoid floating point issues
+    cos_val = pmin(pmax(cos_val, -1), 1),
+    
+    trip_distance_mi = 3959 * acos(cos_val)
+  ) %>%
+  
+  # Drop helper columns
+  select(-start_lat_rad, -end_lat_rad, -dlon_rad, -cos_val)
+
+# Check how many rows we kept
+n_original <- nrow(divvy)
+n_clean    <- nrow(divvy_clean)
+
+cat("Original rows:", n_original, "\n")
+cat("Cleaned rows:", n_clean, "\n")
+cat("Rows removed:", n_original - n_clean, "\n\n")
+
+glimpse(divvy_clean)
+summary(divvy_clean$trip_duration_min)
+summary(divvy_clean$trip_distance_mi)
+```
+
+### Variables used in this report
+
+Key variables we will use:
+
+- `rideable_type`: type of bike (classic / electric / docked)  
+- `member_casual`: rider type (member or casual)  
+- `trip_duration_min`: ride length in minutes  
+- `trip_distance_mi`: straight-line distance in miles  
+- `date`: calendar date of the ride  
+- `hour`: hour of day (0–23) when the ride started  
+- `day_of_week`: day name (Monday, Tuesday, …)  
+- `is_weekend`: “Weekend” vs “Weekday”  
+- `time_of_day`: Morning / Afternoon / Evening / Night  
+- `start_station_name`: name of the starting station  
+
+## Results
+
+### Question 1: When are Divvy rides most common?
+
+#### Rides by hour of day
+
+We first look at which hours of the day have the most rides.
+
+```{r rides-by-hour}
+divvy_clean %>%
+  ggplot(aes(x = hour, fill = member_casual)) +
+  geom_bar() +
+  labs(
+    title = "Rides by Hour of Day (January 2024)",
+    x = "Hour of Day",
+    y = "Number of Rides",
+    fill = "Rider Type"
+  ) +
+  theme_minimal()
+```
+
+#### Rides by day of week
+
+```{r rides-by-day-of-week}
+divvy_clean %>%
+  ggplot(aes(x = day_of_week, fill = member_casual)) +
+  geom_bar() +
+  labs(
+    title = "Rides by Day of Week",
+    x = "Day of Week",
+    y = "Number of Rides",
+    fill = "Rider Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+#### Weekend vs weekday
+
+```{r weekend-vs-weekday}
+divvy_clean %>%
+  count(is_weekend, member_casual) %>%
+  group_by(is_weekend) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = is_weekend, y = prop, fill = member_casual)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(
+    title = "Share of Rides on Weekdays vs Weekends",
+    x = "",
+    y = "Percent of Rides",
+    fill = "Rider Type"
+  ) +
+  theme_minimal()
+```
+
+### Question 2: How do members and casual riders differ?
+
+#### Total rides and average duration
+
+```{r summary-by-member-type}
+summary_member <- divvy_clean %>%
+  group_by(member_casual) %>%
+  summarise(
+    num_rides       = n(),
+    avg_duration    = round(mean(trip_duration_min), 2),
+    median_duration = round(median(trip_duration_min), 2),
+    avg_distance    = round(mean(trip_distance_mi, na.rm = TRUE), 2),
+    .groups         = "drop"
+  )
+
+summary_member
+```
+
+#### Trip duration by rider type
+
+```{r duration-by-member-type}
+divvy_clean %>%
+  ggplot(aes(x = member_casual, y = trip_duration_min, fill = member_casual)) +
+  geom_boxplot() +
+  coord_cartesian(ylim = c(0, 60)) +  # show up to 60 minutes for readability
+  labs(
+    title = "Trip Duration by Rider Type",
+    x = "Rider Type",
+    y = "Trip Duration (minutes)"
+  ) +
+  theme_minimal()
+```
+
+#### Trip distance by rider type
+
+```{r distance-by-member-type}
+divvy_clean %>%
+  ggplot(aes(x = member_casual, y = trip_distance_mi, fill = member_casual)) +
+  geom_boxplot() +
+  coord_cartesian(ylim = c(0, 5)) +  # trim to short trips for a clearer view
+  labs(
+    title = "Trip Distance by Rider Type",
+    x = "Rider Type",
+    y = "Trip Distance (miles)"
+  ) +
+  theme_minimal()
+```
+
+### Question 3: What bike types are used, and by whom?
+
+```{r bike-type-preferences}
+divvy_clean %>%
+  ggplot(aes(x = rideable_type, fill = member_casual)) +
+  geom_bar(position = "dodge") +
+  labs(
+    title = "Bike Type Preferences by Rider Type",
+    x = "Bike Type",
+    y = "Number of Rides",
+    fill = "Rider Type"
+  ) +
+  theme_minimal()
+```
+
+We can also look at percentages for each rider group.
+
+```{r bike-type-share}
+divvy_clean %>%
+  count(member_casual, rideable_type) %>%
+  group_by(member_casual) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = rideable_type, y = prop, fill = member_casual)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(
+    title = "Share of Bike Types Within Each Rider Type",
+    x = "Bike Type",
+    y = "Percent of Rides",
+    fill = "Rider Type"
+  ) +
+  theme_minimal()
+```
+
+### Question 4: Where do most trips start?
+
+```{r top-start-stations}
+top_start <- divvy_clean %>%
+  count(start_station_name, sort = TRUE) %>%
+  slice_head(n = 10)
+
+top_start
+```
+
+```{r top-start-stations-plot}
+top_start %>%
+  ggplot(aes(x = reorder(start_station_name, n), y = n)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Top 10 Start Stations (January 2024)",
+    x = "Start Station",
+    y = "Number of Rides"
+  ) +
+  theme_minimal()
+```
+
+## Overall summary
+
+```{r overall-summary, echo=FALSE}
+cat("Total cleaned rides:", nrow(divvy_clean), "\n")
+cat("Average trip duration:",
+    round(mean(divvy_clean$trip_duration_min), 2), "minutes\n")
+cat("Average trip distance:",
+    round(mean(divvy_clean$trip_distance_mi, na.rm = TRUE), 2), "miles\n")
+```
+
+
+
+```{r save-clean-data}
+write_csv(divvy_clean, "divvy_cleaned_jan2024.csv")
+```
